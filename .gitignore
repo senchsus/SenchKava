@@ -1,0 +1,17 @@
+/*
+!/.gitignore
+!/README.md
+!/Kava.cs
+!/Kava.ico
+!/build.ps1
+!/fast_voice.py
+!/preview.wav
+!/intro.wav
+!/quick/
+!/quick/*.wav
+!/package.ps1
+!/installer.iss
+!/THIRD-PARTY.md
+!/.github/
+!/.github/workflows/
+!/.github/workflows/release.yml
