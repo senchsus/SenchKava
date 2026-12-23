@@ -1,0 +1,40 @@
+﻿name: Windows installer
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  installer:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and verify
+        shell: pwsh
+        run: |
+          ./package.ps1
+          $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          if (!(Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc installer.iss
+          if ($LASTEXITCODE) {throw 'Installer build failed'}
+          $setup = 'release\SenchKava-Setup.exe'
+          $target = Join-Path $env:RUNNER_TEMP 'KavaSmoke'
+          $p = Start-Process $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=""$target""" -PassThru -Wait
+          if ($p.ExitCode -or !(Test-Path "$target\Kava.exe")) {throw 'Install failed'}
+          Push-Location $target
+          .\python\python.exe -c "import sys; sys.path.insert(0,'packages'); from playwright.sync_api import sync_playwright; p=sync_playwright().start(); p.stop()"
+          if ($LASTEXITCODE) {throw 'Installed speech worker failed'}
+          Pop-Location
+          (Get-FileHash $setup).Hash | Set-Content release/SHA256.txt
+      - name: Publish
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$env:GITHUB_REF_NAME" release/SenchKava-Setup.exe release/SHA256.txt --verify-tag --title "SenchKava $env:GITHUB_REF_NAME" --notes "Windows x64. Скачай SenchKava-Setup.exe. Для новых ответов нужны Edge и ключ DeepSeek API. Драйвер виртуального микрофона не входит. Установщик без цифровой подписи."
