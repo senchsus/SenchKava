@@ -1,7 +1,7 @@
 ﻿[Setup]
 AppId=senchsus.SenchKava
 AppName=SenchKava
-AppVersion=1.1.0-beta.2
+AppVersion=1.1.0-beta.3
 UsePreviousAppDir=yes
 CloseApplications=yes
 RestartApplications=no
@@ -26,6 +26,7 @@ Name: "{userprograms}\SenchKava"; Filename: "{app}\Kava.exe"; WorkingDir: "{app}
 Name: "{userdesktop}\SenchKava"; Filename: "{app}\Kava.exe"; WorkingDir: "{app}"
 [Run]
 Filename: "{app}\Kava.exe"; Description: "Запустить SenchKava"; Flags: nowait postinstall skipifsilent
+
 
 
 

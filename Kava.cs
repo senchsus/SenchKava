@@ -176,9 +176,60 @@ class Kava:Form {
   return reply;
  }
  const string SteamName="Steam Streaming Microphone";
+ static readonly string audioLog=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Kava","audio-debug.txt");
+ static readonly object logLock=new object();
+ static void TraceAudio(string text){
+  lock(logLock)try{
+   Directory.CreateDirectory(Path.GetDirectoryName(audioLog));
+   if(File.Exists(audioLog)&&new FileInfo(audioLog).Length>524288)File.WriteAllText(audioLog,"");
+   File.AppendAllText(audioLog,DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff")+"  "+text+Environment.NewLine,Encoding.UTF8);
+  }catch(IOException){}catch(UnauthorizedAccessException){}
+ }
+ static void DeviceLog(string role,MMDevice d){
+  try{using(var c=d.AudioClient)TraceAudio(role+" "+d.FriendlyName+" | "+c.MixFormat+" | "+d.AudioEndpointVolume.MasterVolumeLevel.ToString("F1")+" dB | mute="+d.AudioEndpointVolume.Mute);}
+  catch(Exception e){TraceAudio(role+" "+e.GetType().Name);}
+ }
+ static string Db(double x){return x<=0?"тишина":(20*Math.Log10(x)).ToString("F1")+" dBFS";}
+ // Compare 10 ms RMS envelopes independently of Windows gain and start delay.
+ static double[] Envelope(byte[] pcm){
+  var rms=new double[pcm.Length/1920];
+  for(int i=0;i<rms.Length;i++){
+   double sum=0;
+   for(int j=0;j<480;j++){double x=BitConverter.ToInt16(pcm,i*1920+j*4)/32768.0;sum+=x*x;}
+   rms[i]=Math.Sqrt(sum/480);
+  }
+  return rms;
+ }
+ static string CompareSteam(byte[] reference,byte[] returned,int clipped){
+  var a=Envelope(RenderVoice(reference,1));var b=Envelope(RenderVoice(returned,1));
+  double best=0;int shift=0;
+  for(int k=0;k<Math.Min(300,b.Length);k++){
+   double dot=0,aa=0,bb=0;
+   for(int i=0;i<a.Length;i++){
+    double x=a[i],y=i+k<b.Length?b[i+k]:0;
+    dot+=x*y;aa+=x*x;bb+=y*y;
+   }
+   double score=dot/Math.Sqrt(aa*bb+1e-20);
+   if(score>best){best=score;shift=k;}
+  }
+  double top=a.Max(),back=b.Length==0?0:b.Max();int missing=0,activeFrames=0;
+  for(int i=0;i<a.Length;i++)if(a[i]>top*0.08){
+   activeFrames++;
+   if(i+shift>=b.Length||b[i+shift]<back*0.01)missing++;
+  }
+  TraceAudio("Сходство огибающей="+best.ToString("F3")+" сдвиг="+shift*10+" мс, слабые окна="+missing+"/"+activeFrames+" по 10 мс");
+  if(back<0.0001)return "Нет сигнала на входе Steam. Проверь пару устройств.";
+  if(clipped>10)return "Возможна перегрузка входа Steam.";
+  if(best<0.85||missing>activeFrames/10)return "Сигнал заметно изменился до Discord. Проверь обработку и уровни Steam.";
+  if(back<0.005)return "Сигнал Steam очень тихий.";
+  return "Ритм речи сохранён. Если повтор чистый, проверь обработку Discord.";
+ }
+
  static float steamTrim=1f;
  void SteamTest(MMDevice input,MMDevice output,MMDevice monitor,CancellationToken token){
   Note("Проверяю Steam. После теста услышишь запись входа без Discord.");
+  DeviceLog("Вход Steam",input);DeviceLog("Выход Steam",output);DeviceLog("Наушники",monitor);
+  var reference=Say(intro,token);
   byte[] recorded;float peak=0;int clipped=0;
   using(var capture=new WasapiCapture(input)){
    var f=capture.WaveFormat;
@@ -189,11 +240,12 @@ class Kava:Form {
    capture.RecordingStopped+=(s,e)=>{if(e.Exception!=null)stopped.TrySetException(e.Exception);else stopped.TrySetResult(true);};
    capture.StartRecording();
    Thread.Sleep(250);
-   Play(Say(intro,token),new[]{output},token);
+   Play(reference,new[]{output},token);
    Thread.Sleep(350);
    capture.StopRecording();
    if(!stopped.Task.Wait(3000,token))throw new IOException("Steam не завершил запись.");
    byte[] raw;lock(data)raw=data.ToArray();
+   TraceAudio("Захват "+f+" длительность "+(raw.Length*1000L/f.AverageBytesPerSecond)+" мс");
    using(var wav=new MemoryStream()){
     using(var writer=new WaveFileWriter(wav,new WaveFormat(f.SampleRate,16,1))){
      for(int i=0;i+f.BlockAlign<=raw.Length;i+=f.BlockAlign){
@@ -205,10 +257,13 @@ class Kava:Form {
     recorded=wav.ToArray();
    }
   }
+  TraceAudio("Пик Steam "+Db(peak)+" отсчётов у предела="+clipped);
+  if(peak<0.0001f)TraceAudio("Нет сигнала Steam");
   if(peak<0.0001f){Note("Steam не вернул сигнал. Проверь пару устройств.");return;}
+  var verdict=CompareSteam(reference,recorded,clipped);TraceAudio(verdict);Note(verdict);
   Note("Пик Steam "+(20*Math.Log10(peak)).ToString("F1")+" дБ. Сейчас запись без Discord.");
   if(clipped>10 && steamTrim==1f){
-   steamTrim=0.25f;Note("Возможен перегруз. Снизил на 12 дБ до закрытия Кавы. Повтори тест.");
+   steamTrim=0.25f;TraceAudio("Поправка -12 dB");Note("Возможен перегруз. Снизил на 12 дБ до закрытия Кавы. Повтори тест.");
   }
   Play(recorded,new[]{monitor},token);
  }
@@ -256,7 +311,10 @@ class Kava:Form {
   Exception failure=null;
   try{
    foreach(var d in outputs){
-    var data=RenderVoice(audio,SteamGain(d));
+    float gain=SteamGain(d);
+    var data=RenderVoice(audio,gain);
+    int peak=0;for(int idx=0;idx<data.Length;idx+=4)peak=Math.Max(peak,Math.Abs((int)BitConverter.ToInt16(data,idx)));
+    TraceAudio("WaveOut "+d.FriendlyName+" PCM16 48000 stereo "+data.Length/192+" мс, уровень="+gain.ToString("F4")+" пик="+Db(peak/32768.0));
     var stream=new RawSourceWaveStream(new MemoryStream(data),OutputFormat);readers.Add(stream);
     var player=new WaveOutEvent{DeviceNumber=WaveIndex(d),DesiredLatency=300,NumberOfBuffers=4};
     players.Add(player);
@@ -544,6 +602,7 @@ class Kava:Form {
   SaveAudio();
   if(virtualTest && (!mic.Text.Contains(SteamName)||!cable.Text.Contains(SteamName))){Note("Для проверки выбери пару Steam Streaming Microphone.");return;}
   var outputs=preview&&!virtualTest?new[]{Pick(ears)}:new[]{Pick(ears),Pick(cable)};
+  TraceAudio("=== beta.3 "+(virtualTest?"Steam":preview?"Наушники":"АФК")+" ===");
   var input=Pick(src);var testInput=Pick(mic);
   active=new CancellationTokenSource();var token=active.Token;
   start.Text="Остановить";start.BackColor=Color.FromArgb(179,62,92);
@@ -564,7 +623,7 @@ class Kava:Form {
       Session(feed,new[]{monitor,send},token);
     }
    });
-  }catch(OperationCanceledException){}catch(Exception ex){Note(ex.GetBaseException().Message);}
+  }catch(OperationCanceledException){}catch(Exception ex){var err=ex.GetBaseException();TraceAudio("Ошибка "+err.GetType().Name+" HRESULT "+err.HResult.ToString("X8")+(err is NAudio.MmException?" "+err.Message:""));Note(err.Message);}
   finally{
    apiKey=null;active.Dispose();active=null;start.Text="Включить АФК";start.BackColor=violet;
    foreach(var c in controls)c.Enabled=true;
@@ -594,7 +653,7 @@ class Kava:Form {
   b.FlatStyle=FlatStyle.Flat;b.FlatAppearance.BorderSize=0;b.BackColor=bg;b.Cursor=Cursors.Hand;Place(b,x,y,w,h,t);
  }
  Kava(){
-  Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);Text="Кава  •  AudioFix 2  •  WaveOut";
+  Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);Text="Кава  •  AudioFix 2  •  beta.3";
   Font=new Font("Segoe UI",10);ClientSize=new Size(868,616);BackColor=Color.FromArgb(20,22,34);ForeColor=ink;
   FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;StartPosition=FormStartPosition.CenterScreen;
   Place(new PictureBox{Image=new Icon(Icon,48,48).ToBitmap(),SizeMode=PictureBoxSizeMode.Zoom},23,17,48,48,"");
@@ -625,7 +684,9 @@ class Kava:Form {
   Caption("DeepSeek получает контекст и речь в виде текста. Ответ озвучивает text-to-speech.online. Предупреди участников.",460,250,382,62,muted,9);
   Caption("Контекст разговора  •  необязательно",460,309,382,24,mint,10,true);
   Place(contextBox,460,336,382,70,"");
-  Caption("Разговор",460,410,300,25,ink,11,true);
+  Caption("Разговор",460,410,200,25,ink,11,true);
+  var openLog=new Button();Btn(openLog,683,409,159,27,"Лог звука",panel);
+  openLog.Click+=(s,e)=>{try{TraceAudio("Открыт журнал");Process.Start("notepad.exe","\""+audioLog+"\"");}catch(Exception){Note("Не удалось открыть журнал.");}};
   log.Multiline=true;log.ReadOnly=true;log.ScrollBars=ScrollBars.Vertical;log.BackColor=panel;log.ForeColor=ink;log.BorderStyle=BorderStyle.None;
   Place(log,460,439,382,98,"");
   Btn(start,460,555,382,40,"Включить АФК",violet);
@@ -729,6 +790,7 @@ class Kava:Form {
   }catch(Exception ex){if(args.Length>0)File.AppendAllText("check.txt",ex.ToString());else MessageBox.Show(ex.Message);}
  }
 }
+
 
 
 

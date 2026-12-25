@@ -43,4 +43,5 @@ jobs:
         run: |
           $flags = @()
           if ($env:GITHUB_REF_NAME -match '-') { $flags += '--prerelease' }
-          gh release create "$env:GITHUB_REF_NAME" release/SenchKava-Setup.exe --verify-tag @flags --title "SenchKava $env:GITHUB_REF_NAME" --notes "Windows x64. Закрой Каву и запусти SenchKava-Setup.exe поверх предыдущей установки. Настройки сохранятся. В заголовке появится AudioFix 2. Проверь приветствие кнопкой «Тест в наушниках». Новый вывод WaveOut, русский GigaAM v3 и контекст разговора. Установщик без цифровой подписи."
+          gh release create "$env:GITHUB_REF_NAME" release/SenchKava-Setup.exe --verify-tag @flags --title "SenchKava $env:GITHUB_REF_NAME" --notes "Windows x64. Закрой Каву и запусти SenchKava-Setup.exe поверх предыдущей установки. Настройки сохранятся. В заголовке появится AudioFix 2. Вне звонка нажми «Проверить Steam», затем «Лог звука». Новый вывод WaveOut, русский GigaAM v3 и контекст разговора. Установщик без цифровой подписи."
+
