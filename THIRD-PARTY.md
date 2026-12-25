@@ -1,7 +1,6 @@
 # Компоненты
 
 - NAudio 1.10.0, MIT, https://github.com/naudio/NAudio
-- Vosk 0.3.38 и vosk-model-small-ru-0.22, Apache 2.0, https://alphacephei.com/vosk/
 - Python 3.12.10, PSF License, см. python/LICENSE.txt
 - Playwright, Apache 2.0, https://github.com/microsoft/playwright-python
 - Голос Dmitry RU на https://www.text-to-speech.online/ru
@@ -13,3 +12,4 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+GigaAM v3 CTC (MIT, giga/LICENSE), sherpa-onnx (Apache-2.0), ONNX Runtime (MIT).

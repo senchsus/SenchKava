@@ -31,10 +31,16 @@ jobs:
           Push-Location $target
           .\python\python.exe -c "import sys; sys.path.insert(0,'packages'); from playwright.sync_api import sync_playwright; p=sync_playwright().start(); p.stop()"
           if ($LASTEXITCODE) {throw 'Installed speech worker failed'}
+          ./python/python.exe speech.py quick/question.wav
+          if ($LASTEXITCODE) {throw "GigaAM failed"}
           Pop-Location
           (Get-FileHash $setup).Hash | Set-Content release/SHA256.txt
       - name: Publish
         if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$env:GITHUB_REF_NAME" release/SenchKava-Setup.exe release/SHA256.txt --verify-tag --title "SenchKava $env:GITHUB_REF_NAME" --notes "Windows x64. Скачай SenchKava-Setup.exe. Для новых ответов нужны Edge и ключ DeepSeek API. Драйвер виртуального микрофона не входит. Установщик без цифровой подписи."
+        shell: pwsh
+        run: |
+          $flags = @()
+          if ($env:GITHUB_REF_NAME -match '-') { $flags += '--prerelease' }
+          gh release create "$env:GITHUB_REF_NAME" release/SenchKava-Setup.exe --verify-tag @flags --title "SenchKava $env:GITHUB_REF_NAME" --notes "Windows x64. Закрой Каву и запусти SenchKava-Setup.exe поверх предыдущей установки. Настройки сохранятся. В заголовке появится AudioFix 2. Проверь приветствие кнопкой «Тест в наушниках». Новый вывод WaveOut, русский GigaAM v3 и контекст разговора. Установщик без цифровой подписи."

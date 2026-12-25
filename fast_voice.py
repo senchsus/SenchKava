@@ -43,8 +43,9 @@ with sync_playwright() as p:
         except Exception: t=None
         for line in sys.stdin.buffer:
             started=time.monotonic()
-            text=base64.b64decode(line).decode("utf8")
-            for attempt in range(3):
+
+            text=base64.b64decode(line.strip().split(b":")[-1]).decode("utf8")
+            for attempt in range(2):
                 try:
                     if t is None: t=page(browser)
                     data=render(t,text)
@@ -67,4 +68,3 @@ with sync_playwright() as p:
                 t=None
     finally:
         browser.close()
-
