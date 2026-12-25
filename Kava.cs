@@ -239,11 +239,16 @@ class Kava:Form {
    capture.DataAvailable+=(s,e)=>{lock(data)data.Write(e.Buffer,0,e.BytesRecorded);};
    capture.RecordingStopped+=(s,e)=>{if(e.Exception!=null)stopped.TrySetException(e.Exception);else stopped.TrySetResult(true);};
    capture.StartRecording();
-   Thread.Sleep(250);
-   Play(reference,new[]{output},token);
-   Thread.Sleep(350);
-   capture.StopRecording();
-   if(!stopped.Task.Wait(3000,token))throw new IOException("Steam не завершил запись.");
+   try{
+    Thread.Sleep(250);
+    Play(reference,new[]{output},token,input);
+    Thread.Sleep(350);
+   }catch(OperationCanceledException){
+    TraceAudio("Тест остановлен. Сохраняю показатели неполной записи.");
+   }finally{
+    capture.StopRecording();
+    if(!stopped.Task.Wait(3000))throw new IOException("Steam не завершил запись.");
+   }
    byte[] raw;lock(data)raw=data.ToArray();
    TraceAudio("Захват "+f+" длительность "+(raw.Length*1000L/f.AverageBytesPerSecond)+" мс");
    using(var wav=new MemoryStream()){
@@ -258,6 +263,7 @@ class Kava:Form {
    }
   }
   TraceAudio("Пик Steam "+Db(peak)+" отсчётов у предела="+clipped);
+  token.ThrowIfCancellationRequested();
   if(peak<0.0001f)TraceAudio("Нет сигнала Steam");
   if(peak<0.0001f){Note("Steam не вернул сигнал. Проверь пару устройств.");return;}
   var verdict=CompareSteam(reference,recorded,clipped);TraceAudio(verdict);Note(verdict);
@@ -268,18 +274,43 @@ class Kava:Form {
   Play(recorded,new[]{monitor},token);
  }
 
- static float SteamGain(MMDevice output){
+ static float SteamGain(MMDevice output,MMDevice input,out bool mono){
+  mono=false;
   if(!output.FriendlyName.Contains(SteamName))return 1f;
-  using(var e=new MMDeviceEnumerator()){
-   foreach(var d in e.EnumerateAudioEndPoints(DataFlow.Capture,DeviceState.Active)){
-    using(d){
-     if(!d.FriendlyName.Contains(SteamName))continue;
-     if(d.AudioEndpointVolume.Mute||output.AudioEndpointVolume.Mute)throw new Exception("В Windows отключён звук Steam Streaming Microphone.");
-     return steamTrim*(float)Math.Pow(10,-Math.Max(0,d.AudioEndpointVolume.MasterVolumeLevel)/20.0);
+  if(input==null||!input.FriendlyName.Contains(SteamName))throw new IOException("Выбери парный микрофон Steam.");
+  if(input.AudioEndpointVolume.Mute||output.AudioEndpointVolume.Mute)throw new IOException("В Windows отключён звук Steam Streaming Microphone.");
+  using(var client=input.AudioClient)mono=client.MixFormat.Channels==1;
+  return steamTrim*(float)Math.Pow(10,-Math.Max(0,input.AudioEndpointVolume.MasterVolumeLevel)/20.0);
+ }
+ static byte[] Downmix(byte[] stereo){
+  var mono=new byte[stereo.Length/2];
+  for(int i=0;i<stereo.Length;i+=4){
+   int v=(BitConverter.ToInt16(stereo,i)+BitConverter.ToInt16(stereo,i+2))/2;
+   mono[i/2]=(byte)v;mono[i/2+1]=(byte)(v>>8);
+  }
+  return mono;
+ }
+ // Only the virtual Steam render endpoint may bypass the stereo Windows mixer.
+ static IWavePlayer OpenOutput(MMDevice d,bool mono,RawSourceWaveStream stream){
+  if(mono){
+   WasapiOut direct=null;
+   try{
+    using(var c=d.AudioClient){
+     if(!c.IsFormatSupported(AudioClientShareMode.Exclusive,stream.WaveFormat))
+      throw new NotSupportedException();
     }
+    direct=new WasapiOut(d,AudioClientShareMode.Exclusive,false,100);
+    direct.Init(stream);
+    TraceAudio("Steam: прямой моно PCM16 48000, без стереомикшера Windows");
+    return direct;
+   }catch(Exception ex){
+    if(direct!=null)direct.Dispose();
+    stream.Position=0;
+    TraceAudio("Прямое моно недоступно "+ex.GetType().Name+" "+ex.HResult.ToString("X8")+". WaveOut mono через микшер.");
    }
   }
-  throw new Exception("Нет входа Steam Streaming Microphone.");
+  var player=new WaveOutEvent{DeviceNumber=WaveIndex(d),DesiredLatency=300,NumberOfBuffers=4};
+  try{player.Init(stream);return player;}catch{player.Dispose();throw;}
  }
  [System.Runtime.InteropServices.DllImport("winmm.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode,ExactSpelling=true)]
  static extern int waveOutMessage(IntPtr device,uint msg,[System.Runtime.InteropServices.Out] StringBuilder value,IntPtr bytes);
@@ -306,20 +337,20 @@ class Kava:Form {
    return data.ToArray();
   }
  }
- static void Play(byte[] audio,MMDevice[] outputs,CancellationToken token){
-  var players=new List<WaveOutEvent>();var readers=new List<RawSourceWaveStream>();
+ static void Play(byte[] audio,MMDevice[] outputs,CancellationToken token,MMDevice steamInput=null){
+  var players=new List<IWavePlayer>();var readers=new List<RawSourceWaveStream>();
   Exception failure=null;
   try{
    foreach(var d in outputs){
-    float gain=SteamGain(d);
+    bool mono;float gain=SteamGain(d,steamInput,out mono);
     var data=RenderVoice(audio,gain);
     int peak=0;for(int idx=0;idx<data.Length;idx+=4)peak=Math.Max(peak,Math.Abs((int)BitConverter.ToInt16(data,idx)));
-    TraceAudio("WaveOut "+d.FriendlyName+" PCM16 48000 stereo "+data.Length/192+" мс, уровень="+gain.ToString("F4")+" пик="+Db(peak/32768.0));
-    var stream=new RawSourceWaveStream(new MemoryStream(data),OutputFormat);readers.Add(stream);
-    var player=new WaveOutEvent{DeviceNumber=WaveIndex(d),DesiredLatency=300,NumberOfBuffers=4};
+    TraceAudio("Вывод "+d.FriendlyName+" PCM16 48000 "+(mono?"mono ":"stereo ")+data.Length/192+" мс, уровень="+gain.ToString("F4")+" пик="+Db(peak/32768.0));
+    var stream=new RawSourceWaveStream(new MemoryStream(mono?Downmix(data):data),mono?new WaveFormat(48000,16,1):OutputFormat);readers.Add(stream);
+    var player=OpenOutput(d,mono,stream);
     players.Add(player);
     player.PlaybackStopped+=(sender,e)=>{if(e.Exception!=null)Interlocked.CompareExchange(ref failure,e.Exception,null);};
-    player.Init(stream);
+
    }
    token.ThrowIfCancellationRequested();
    players.ForEach(p=>p.Play());
@@ -459,12 +490,12 @@ class Kava:Form {
   if(rules.Length==0)return Local(line,out answer);
   answer=null;return null;
  }
- void Session(MMDevice input,MMDevice[] outputs,CancellationToken token){
+ void Session(MMDevice input,MMDevice[] outputs,CancellationToken token,MMDevice selectedMic){
   using(var voice=new Voice()){
    try{voice.Warm();}catch(Exception){Note("Озвучка онлайн пока недоступна.");}
    Note("Загружаю GigaAM v3…");
    using(var speech=new Speech()){
-   if(rules.Length==0)Play(Say(intro,token),outputs,token);
+   if(rules.Length==0)Play(Say(intro,token),outputs,token,selectedMic);
    else Note("Контекст включён. Жду первую реплику.");
    var history=new Queue<string>();
    var recent=new Dictionary<string,byte[]>();
@@ -486,7 +517,7 @@ class Kava:Form {
      }
     }
     Note("Кава   "+answer+"   •   "+clock.ElapsedMilliseconds+" мс после распознавания");
-    Play(audio,outputs,token);
+    Play(audio,outputs,token,selectedMic);
     history.Enqueue("Войс: "+line+"\nКава: "+answer);
     if(history.Count>historySize)history.Dequeue();
    }
@@ -602,7 +633,7 @@ class Kava:Form {
   SaveAudio();
   if(virtualTest && (!mic.Text.Contains(SteamName)||!cable.Text.Contains(SteamName))){Note("Для проверки выбери пару Steam Streaming Microphone.");return;}
   var outputs=preview&&!virtualTest?new[]{Pick(ears)}:new[]{Pick(ears),Pick(cable)};
-  TraceAudio("=== beta.3 "+(virtualTest?"Steam":preview?"Наушники":"АФК")+" ===");
+  TraceAudio("=== beta.4 "+(virtualTest?"Steam":preview?"Наушники":"АФК")+" ===");
   var input=Pick(src);var testInput=Pick(mic);
   active=new CancellationTokenSource();var token=active.Token;
   start.Text="Остановить";start.BackColor=Color.FromArgb(179,62,92);
@@ -620,10 +651,10 @@ class Kava:Form {
       }
      }else if(preview)Play(Say(intro,token),new[]{monitor},token);
      else using(var feed=e.GetDevice(input.Key))using(var send=e.GetDevice(outputs[1].Key))
-      Session(feed,new[]{monitor,send},token);
+      using(var selected=e.GetDevice(testInput.Key))Session(feed,new[]{monitor,send},token,selected);
     }
    });
-  }catch(OperationCanceledException){}catch(Exception ex){var err=ex.GetBaseException();TraceAudio("Ошибка "+err.GetType().Name+" HRESULT "+err.HResult.ToString("X8")+(err is NAudio.MmException?" "+err.Message:""));Note(err.Message);}
+  }catch(OperationCanceledException){TraceAudio("Остановлено пользователем");}catch(Exception ex){var err=ex.GetBaseException();TraceAudio("Ошибка "+err.GetType().Name+" HRESULT "+err.HResult.ToString("X8")+(err is NAudio.MmException?" "+err.Message:""));Note(err.Message);}
   finally{
    apiKey=null;active.Dispose();active=null;start.Text="Включить АФК";start.BackColor=violet;
    foreach(var c in controls)c.Enabled=true;
@@ -653,7 +684,7 @@ class Kava:Form {
   b.FlatStyle=FlatStyle.Flat;b.FlatAppearance.BorderSize=0;b.BackColor=bg;b.Cursor=Cursors.Hand;Place(b,x,y,w,h,t);
  }
  Kava(){
-  Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);Text="Кава  •  AudioFix 2  •  beta.3";
+  Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);Text="Кава  •  AudioFix 3  •  beta.4";
   Font=new Font("Segoe UI",10);ClientSize=new Size(868,616);BackColor=Color.FromArgb(20,22,34);ForeColor=ink;
   FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;StartPosition=FormStartPosition.CenterScreen;
   Place(new PictureBox{Image=new Icon(Icon,48,48).ToBitmap(),SizeMode=PictureBoxSizeMode.Zoom},23,17,48,48,"");
@@ -790,6 +821,7 @@ class Kava:Form {
   }catch(Exception ex){if(args.Length>0)File.AppendAllText("check.txt",ex.ToString());else MessageBox.Show(ex.Message);}
  }
 }
+
 
 
 
