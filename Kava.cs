@@ -176,6 +176,43 @@ class Kava:Form {
   return reply;
  }
  const string SteamName="Steam Streaming Microphone";
+ static float steamTrim=1f;
+ void SteamTest(MMDevice input,MMDevice output,MMDevice monitor,CancellationToken token){
+  Note("Проверяю Steam. После теста услышишь запись входа без Discord.");
+  byte[] recorded;float peak=0;int clipped=0;
+  using(var capture=new WasapiCapture(input)){
+   var f=capture.WaveFormat;
+   if(f.BitsPerSample!=32 && f.BitsPerSample!=16)throw new IOException("Нужен PCM16 или float32.");
+   var data=new MemoryStream();
+   var stopped=new TaskCompletionSource<bool>();
+   capture.DataAvailable+=(s,e)=>{lock(data)data.Write(e.Buffer,0,e.BytesRecorded);};
+   capture.RecordingStopped+=(s,e)=>{if(e.Exception!=null)stopped.TrySetException(e.Exception);else stopped.TrySetResult(true);};
+   capture.StartRecording();
+   Thread.Sleep(250);
+   Play(Say(intro,token),new[]{output},token);
+   Thread.Sleep(350);
+   capture.StopRecording();
+   if(!stopped.Task.Wait(3000,token))throw new IOException("Steam не завершил запись.");
+   byte[] raw;lock(data)raw=data.ToArray();
+   using(var wav=new MemoryStream()){
+    using(var writer=new WaveFileWriter(wav,new WaveFormat(f.SampleRate,16,1))){
+     for(int i=0;i+f.BlockAlign<=raw.Length;i+=f.BlockAlign){
+      float v=f.BitsPerSample==32?BitConverter.ToSingle(raw,i):BitConverter.ToInt16(raw,i)/32768f;
+      peak=Math.Max(peak,Math.Abs(v));if(Math.Abs(v)>=0.995f)clipped++;
+      writer.WriteSample(Math.Max(-1f,Math.Min(1f,v)));
+     }
+    }
+    recorded=wav.ToArray();
+   }
+  }
+  if(peak<0.0001f){Note("Steam не вернул сигнал. Проверь пару устройств.");return;}
+  Note("Пик Steam "+(20*Math.Log10(peak)).ToString("F1")+" дБ. Сейчас запись без Discord.");
+  if(clipped>10 && steamTrim==1f){
+   steamTrim=0.25f;Note("Возможен перегруз. Снизил на 12 дБ до закрытия Кавы. Повтори тест.");
+  }
+  Play(recorded,new[]{monitor},token);
+ }
+
  static float SteamGain(MMDevice output){
   if(!output.FriendlyName.Contains(SteamName))return 1f;
   using(var e=new MMDeviceEnumerator()){
@@ -183,7 +220,7 @@ class Kava:Form {
     using(d){
      if(!d.FriendlyName.Contains(SteamName))continue;
      if(d.AudioEndpointVolume.Mute||output.AudioEndpointVolume.Mute)throw new Exception("В Windows отключён звук Steam Streaming Microphone.");
-     return (float)Math.Pow(10,-Math.Max(0,d.AudioEndpointVolume.MasterVolumeLevel)/20.0);
+     return steamTrim*(float)Math.Pow(10,-Math.Max(0,d.AudioEndpointVolume.MasterVolumeLevel)/20.0);
     }
    }
   }
@@ -507,7 +544,7 @@ class Kava:Form {
   SaveAudio();
   if(virtualTest && (!mic.Text.Contains(SteamName)||!cable.Text.Contains(SteamName))){Note("Для проверки выбери пару Steam Streaming Microphone.");return;}
   var outputs=preview&&!virtualTest?new[]{Pick(ears)}:new[]{Pick(ears),Pick(cable)};
-  var input=Pick(src);
+  var input=Pick(src);var testInput=Pick(mic);
   active=new CancellationTokenSource();var token=active.Token;
   start.Text="Остановить";start.BackColor=Color.FromArgb(179,62,92);
   state.Text=preview?"Проверка голоса":"АФК включён";state.ForeColor=mint;
@@ -520,8 +557,7 @@ class Kava:Form {
     using(var monitor=e.GetDevice(outputs[0].Key)){
      if(virtualTest){
       using(var send=e.GetDevice(outputs[1].Key)){
-       Play(Say("Привет, я Кава",token),new[]{send},token);
-       Note("Тест отправлен в Steam. Проверь индикатор входа Discord.");
+       using(var endpoint=e.GetDevice(testInput.Key))SteamTest(endpoint,send,monitor,token);
       }
      }else if(preview)Play(Say(intro,token),new[]{monitor},token);
      else using(var feed=e.GetDevice(input.Key))using(var send=e.GetDevice(outputs[1].Key))
@@ -575,7 +611,7 @@ class Kava:Form {
   route=Caption("",26,397,400,49,muted,9);
   Caption("03    Что слышишь ты",26,453,400,28,mint,12,true);
   Caption("Наушники или динамики",26,488,400,23,ink,10);Box(ears,512);
-  Btn(test,26,555,181,40,"Тест в наушниках",panel); Btn(sendTest,217,555,208,40,"Отправить тест в Steam",panel); sendTest.Click+=(s,e)=>Go(true,true);
+  Btn(test,26,555,181,40,"Тест в наушниках",panel); Btn(sendTest,217,555,208,40,"Проверить Steam",panel); sendTest.Click+=(s,e)=>Go(true,true);
   Caption("Модель DeepSeek",460,84,232,23,mint,10,true);
   engine.DropDownStyle=ComboBoxStyle.DropDownList;engine.FlatStyle=FlatStyle.Flat;engine.BackColor=panel;engine.ForeColor=ink;
   Place(engine,460,108,222,28,"");engine.Items.AddRange(new[]{"Flash","V4 Pro"});engine.SelectedIndex=0;
@@ -693,6 +729,7 @@ class Kava:Form {
   }catch(Exception ex){if(args.Length>0)File.AppendAllText("check.txt",ex.ToString());else MessageBox.Show(ex.Message);}
  }
 }
+
 
 
 

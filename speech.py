@@ -19,6 +19,7 @@ def decode(rate, data):
     return " ".join(stream.result.text.lower().split())
 
 if len(sys.argv)>1:
+    sys.stdout.reconfigure(encoding="utf-8")
     import wave, time
     for name in sys.argv[1:]:
         with wave.open(name) as w:
@@ -30,3 +31,4 @@ else:
     while header := pipe.read(8):
         rate, size=struct.unpack("<II", header)
         print(decode(rate, pipe.read(size)), flush=True)
+
